@@ -6,11 +6,16 @@ from __future__ import annotations
 import argparse
 import math
 import subprocess
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+from animate_characters import CharacterAnimator
 
 ROOT = Path(__file__).resolve().parents[1]
 POSTER_PATH = ROOT / "assets" / "wufu_poster.jpg"
@@ -529,6 +534,12 @@ def draw_titles(frame_rgb: np.ndarray, t: float, cache: TitleCache) -> np.ndarra
     return np.array(out)
 
 
+def paste_animated_poster(canvas: np.ndarray, animator: CharacterAnimator, t: float) -> None:
+    poster_rgb = animator.render_rgb(t)
+    fitted = cv2.resize(poster_rgb, (POSTER_W, POSTER_H), interpolation=cv2.INTER_LANCZOS4)
+    canvas[POSTER_Y0 : POSTER_Y0 + POSTER_H, POSTER_X0 : POSTER_X0 + POSTER_W] = fitted
+
+
 def render_frame(
     canvas: np.ndarray,
     t: float,
@@ -536,7 +547,9 @@ def render_frame(
     vig: np.ndarray,
     cache: TitleCache,
     rng: np.random.Generator,
+    animator: CharacterAnimator,
 ) -> np.ndarray:
+    paste_animated_poster(canvas, animator, t)
     zoom, cy = camera_at(t)
     # opening: keep poster slightly soft and dim until reveal
     frame = crop_camera(canvas, zoom, cy)
@@ -592,7 +605,7 @@ def encode(frames_iter, audio_path: Path, out_path: Path) -> None:
         "-pix_fmt",
         "yuv420p",
         "-crf",
-        "18",
+        "21",
         "-preset",
         "medium",
         "-c:a",
@@ -604,17 +617,22 @@ def encode(frames_iter, audio_path: Path, out_path: Path) -> None:
         "+faststart",
         str(out_path),
     ]
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
-    assert proc.stdin is not None
-    try:
-        for i, frame in enumerate(frames_iter):
-            proc.stdin.write(frame.tobytes())
-            if i % 48 == 0:
-                print(f"encoded frame {i}/{NFRAMES}", flush=True)
-    finally:
-        proc.stdin.close()
-        stderr = proc.stderr.read().decode("utf-8", errors="ignore") if proc.stderr else ""
-        code = proc.wait()
+    # Drain ffmpeg stderr to a file. A pipe that is only read after encoding
+    # fills up and deadlocks the frame writer.
+    err_path = out_path.with_suffix(out_path.suffix + ".ffmpeg.log")
+    with err_path.open("w", encoding="utf-8") as err_file:
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=err_file)
+        assert proc.stdin is not None
+        try:
+            for i, frame in enumerate(frames_iter):
+                proc.stdin.write(frame.tobytes())
+                if i % 48 == 0:
+                    print(f"encoded frame {i}/{NFRAMES}", flush=True)
+        finally:
+            proc.stdin.close()
+            code = proc.wait()
+    stderr = err_path.read_text(encoding="utf-8", errors="ignore")
+    err_path.unlink(missing_ok=True)
     if code != 0:
         raise RuntimeError(stderr[-2000:])
     print(f"wrote {out_path}")
@@ -632,8 +650,10 @@ def main() -> None:
     if poster_bgr is None:
         raise SystemExit(f"missing poster: {POSTER_PATH}")
     canvas, paper, x0, new_w = build_canvas(poster_bgr)
+    animator = CharacterAnimator(poster_bgr)
     build_keys()
     print("canvas", canvas.shape, "paper", paper, "poster_x", x0, new_w, "full_zoom", full_zoom())
+    print("figure mask", float((animator.mask > 0).mean()))
 
     particles = Particles()
     vig = vignette_mask(OUT_H, OUT_W)
@@ -642,9 +662,9 @@ def main() -> None:
 
     if args.preview:
         args.preview_dir.mkdir(parents=True, exist_ok=True)
-        times = [0.2, 1.6, 3.8, 6.0, 7.2, 9.3, 12.1, 14.9, 17.7, 20.4, 22.6, 25.4, 27.4]
+        times = [0.2, 1.6, 3.8, 6.0, 7.2, 9.3, 9.7, 12.1, 14.9, 17.7, 20.4, 22.6, 25.4, 27.4]
         for t in times:
-            frame = render_frame(canvas, t, particles, vig, cache, rng)
+            frame = render_frame(canvas, t, particles, vig, cache, rng, animator)
             path = args.preview_dir / f"t{t:04.1f}.jpg"
             Image.fromarray(frame).save(path, quality=90)
             print("preview", path)
@@ -653,7 +673,7 @@ def main() -> None:
     def gen():
         for i in range(NFRAMES):
             t = i / FPS
-            yield render_frame(canvas, t, particles, vig, cache, rng)
+            yield render_frame(canvas, t, particles, vig, cache, rng, animator)
 
     encode(gen(), args.audio, args.out)
 
