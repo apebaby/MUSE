@@ -1,6 +1,6 @@
 # MUSE
 
-跨年贺岁短片：以五福临门海报为画面主体，做成 28 秒竖版元旦祝福视频。
+跨年贺岁短片：以五福临门海报为画面主体，五位福星会随节奏起伏、摆动，做成 28 秒竖版元旦祝福视频。
 
 ## 成片
 
@@ -12,5 +12,5 @@
 
 ```bash
 python3 scripts/compose_score.py
-python3 scripts/render_yuandan.py
+PYTHONPATH=scripts python3 scripts/render_yuandan.py
 ```
